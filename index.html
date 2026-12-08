@@ -67,6 +67,25 @@
         .lesson.entfall { background: #361317 !important; border-color: #612228 !important; border-left-color: #ef5b61 !important; }
         .lesson.entfall .subject { text-decoration: line-through; opacity: .85; }
         .lesson.veranstaltung { background: #2b1f42 !important; border-color: #4b3673 !important; border-left-color: #a879dc !important; }
+        /* Entfall / Eigenarbeit eines Kurses, der NICHT dein eigener ist */
+        .lesson.fremd { background: #0f2544 !important; border-color: #1f4a7d !important; border-left-color: #5aa9ff !important; opacity: .9; }
+        .lesson.fremd .details { color: #8cc4ff; }
+
+        /* Stundenplan-Scan */
+        .scan-banner { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; margin-bottom: 10px; background: #0f2544; border: 1px solid #1f4a7d; border-radius: 10px; font-size: 12px; color: #cfe3ff; }
+        .scan-banner button { flex: 0 0 auto; }
+        .modal-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.85); backdrop-filter: blur(4px); display: flex; align-items: center; justify-content: center; z-index: 1000; padding: 16px; }
+        .modal-box { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 20px; max-width: 440px; width: 100%; max-height: 90vh; overflow-y: auto; box-shadow: 0 10px 30px rgba(0,0,0,0.5); }
+        .modal-title { font-family: 'Space Grotesk', sans-serif; font-size: 18px; margin: 0 0 8px; }
+        .modal-desc { color: var(--muted); font-size: 13px; margin-bottom: 14px; line-height: 1.4; }
+        .progress { height: 6px; background: #17263a; border-radius: 6px; overflow: hidden; margin: 10px 0; }
+        .progress > div { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+        .scan-list { display: flex; flex-direction: column; gap: 6px; margin: 10px 0 14px; }
+        .scan-item { display: flex; align-items: center; gap: 10px; padding: 8px 10px; background: #0d1b2e; border: 1px solid var(--line); border-radius: 8px; font-size: 13px; }
+        .scan-item input { width: 18px; height: 18px; accent-color: var(--green); }
+        .scan-item .muted { color: var(--muted); font-size: 11px; margin-left: auto; text-align: right; }
+        .scan-item.warn { border-color: #6b5320; }
+        .modal-actions { display: flex; gap: 8px; }
 
         .subject { margin: 0 0 2px; font-family: 'Space Grotesk', sans-serif; font-size: 13px; font-weight: 700; line-height: 1.1; }
         .course-line { color: var(--muted); font-size: 11px; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -143,15 +162,21 @@
         <div class="toolbar">
             <div class="sub-tabs" id="dynamic-tabs"></div>
         </div>
+        <div id="scanBanner" class="scan-banner" style="display:none;">
+            <span>Du siehst gerade <b>alle</b> Kurse. Scanne deinen Stundenplan, damit nur deine Stunden angezeigt werden.</span>
+            <button class="action-btn primary" style="min-width:0;" onclick="startScan()">📷 Scannen</button>
+        </div>
         <div class="week single-day" id="week"></div>
     </section>
 
     <section class="view" id="courses">
         <div class="status-msg">Sichtbarkeit der Kurse für deinen Stundenplan festlegen.</div>
         <div class="action-btns">
-            <button class="action-btn primary" onclick="setAll(true)">Alle einblenden</button>
+            <button class="action-btn primary" style="flex-basis:100%;" onclick="startScan()">📷 Stundenplan scannen</button>
+            <button class="action-btn" onclick="setAll(true)">Alle einblenden</button>
             <button class="action-btn" onclick="setAll(false)">Alle ausblenden</button>
         </div>
+        <input type="file" id="scanInput" accept="image/*" style="display:none;">
 
         <input id="search" type="search" placeholder="Kurse suchen (z. B. Mathe, SoWi)..." autocomplete="off">
 
@@ -164,14 +189,39 @@
         </div>
         <div class="status-msg" style="margin-bottom: 18px;">Exkursionen und Events global im Plan anzeigen.</div>
 
+        <div class="section-title">
+            Entfall anderer Kurse
+            <label class="switch">
+                <input type="checkbox" id="toggle-other-cancel" onchange="toggleOtherCancellations(this.checked)">
+                <span class="slider"></span>
+            </label>
+        </div>
+        <div class="status-msg" style="margin-bottom: 18px;">Entfall/Eigenarbeit von Kursen, die du nicht hast, blau im Plan anzeigen.</div>
+
         <div class="section-title">Reguläre Kurse</div>
         <div class="all-list" id="allLessons"></div>
     </section>
 </main>
 
+<!-- Stundenplan-Scan -->
+<div id="scanModal" class="modal-overlay" style="display:none;">
+    <div class="modal-box">
+        <h2 class="modal-title" id="scanTitle">Stundenplan scannen</h2>
+        <div class="modal-desc" id="scanDesc"></div>
+        <div class="progress" id="scanProgressWrap"><div id="scanProgress"></div></div>
+        <div class="scan-list" id="scanList"></div>
+        <div class="modal-actions">
+            <button class="action-btn" onclick="closeScanModal()">Abbrechen</button>
+            <button class="action-btn primary" id="scanApplyBtn" style="display:none;" onclick="applyScanResult()">Übernehmen</button>
+        </div>
+    </div>
+</div>
+
 <script>
     let timetable = [];
-    let userSettings = { hiddenCourses: {}, eventsDisabled: false };
+    // myCourses: Liste der eigenen Kurs-IDs (z. B. "mg4", "eg3"). null = noch nicht festgelegt -> alles anzeigen.
+    const DEFAULT_SETTINGS = { hiddenCourses: {}, eventsDisabled: false, myCourses: null, showOtherCancellations: true };
+    let userSettings = { ...DEFAULT_SETTINGS };
     let availableDays = [];
     let currentSelectedDate = '';
     let refreshInterval = null;
@@ -197,10 +247,17 @@
     async function initApp() {
         const savedSettings = localStorage.getItem('planwerk_settings');
         if (savedSettings) {
-            try { userSettings = JSON.parse(savedSettings); } catch(e) {}
+            try { userSettings = { ...DEFAULT_SETTINGS, ...JSON.parse(savedSettings) }; } catch(e) {}
         }
+        if (!userSettings.hiddenCourses) userSettings.hiddenCourses = {};
 
         document.getElementById('toggle-events-master').checked = !userSettings.eventsDisabled;
+        document.getElementById('toggle-other-cancel').checked = userSettings.showOtherCancellations !== false;
+        document.getElementById('scanInput').addEventListener('change', e => {
+            const file = e.target.files && e.target.files[0];
+            e.target.value = '';
+            if (file) runScan(file);
+        });
         setupDynamicTabs();
         loadTimetable();
 
@@ -221,7 +278,8 @@
                 throw new Error(`HTTP Fehler ${response.status}`);
             }
             const freshData = await response.json();
-            timetable = freshData;
+            timetable = Array.isArray(freshData) ? freshData : (freshData.timetable || []);
+            migrateLegacySettings();
             renderAll();
         } catch (error) {
             console.error(error);
@@ -311,49 +369,68 @@
     function isEvent(lesson) { const txt = `${lesson.substText||''} ${lesson.activityType||''}`.toLowerCase(); return txt.includes('veranstaltung') || txt.includes('exkursion') || lesson.lstype === 'ls' || lesson.activityType === 'Event'; }
 
     function isSpecialLesson(lesson) {
-        return isEntfall(lesson) || isEigenarbeit(lesson) || teacherOf(lesson) === '---' || teacherOf(lesson) === '' || teacherOf(lesson) === '-';
+        return isEntfall(lesson) || isEigenarbeit(lesson);
     }
 
-    function isSameCourse(lessonA, lessonB) {
-        const subA = subjectOf(lessonA, true).toLowerCase();
-        const subB = subjectOf(lessonB, true).toLowerCase();
-        if (subA !== subB) return false;
+    // -------------------------------------------------------------
+    // Stabile Kurs-ID: "EF_Mg4" / "M  g4" -> "mg4"
+    // Hängt NICHT von Lehrer, Raum oder Vertretung ab. Vorher steckte der
+    // Lehrer im Schlüssel – bei jeder Vertretung/Eigenarbeit entstand ein
+    // neuer, nie ausgeblendeter Schlüssel und fremde Stunden tauchten auf.
+    // -------------------------------------------------------------
+    function courseId(lesson) {
+        const sg = String(lesson.sg || '');
+        let raw = sg.includes('_') ? sg.slice(sg.indexOf('_') + 1) : sg;
+        if (!raw) raw = value(lesson, 'su', 'name');
+        return String(raw || '').toLowerCase().replace(/\s+/g, '');
+    }
 
-        const cA = (courseOf(lessonA) || '').toLowerCase();
-        const cB = (courseOf(lessonB) || '').toLowerCase();
+    function hasCourseSelection() { return Array.isArray(userSettings.myCourses); }
 
-        if (!cA || !cB) return true;
+    function isOwnCourse(lesson) {
+        if (!hasCourseSelection()) return true;
+        return userSettings.myCourses.includes(courseId(lesson));
+    }
 
-        const pA = cA.slice(0, 7);
-        const pB = cB.slice(0, 7);
-        return pA === pB || cA.includes(pB) || cB.includes(pA);
+    // Entfall/Eigenarbeit eines Kurses, den man nicht hat
+    function isForeignCancellation(lesson) {
+        return !isEvent(lesson) && !isOwnCourse(lesson) && isSpecialLesson(lesson);
     }
 
     function isEnabled(lesson) {
         if (isEvent(lesson)) return !userSettings.eventsDisabled;
-
-        const directKey = courseKey(lesson);
-
-        if (isSpecialLesson(lesson)) {
-            const matchingEnabledCourse = timetable.some(ref => {
-                if (isSpecialLesson(ref)) return false;
-                if (!isSameCourse(lesson, ref)) return false;
-                return userSettings.hiddenCourses[courseKey(ref)] !== true;
-            });
-
-            if (matchingEnabledCourse) return true;
-        }
-
-        return userSettings.hiddenCourses[directKey] !== true;
+        if (isOwnCourse(lesson)) return true;
+        return userSettings.showOtherCancellations !== false && isSpecialLesson(lesson);
     }
 
-    function matchesCoursePrefix(lessonA, lessonB) {
-        return isSameCourse(lessonA, lessonB);
+    // Alte Einstellungen (hiddenCourses mit Lehrer im Schlüssel) einmalig in die neue Kursliste umwandeln
+    function migrateLegacySettings() {
+        if (hasCourseSelection() || !timetable.length) return;
+        const hidden = userSettings.hiddenCourses || {};
+        if (!Object.values(hidden).some(v => v === true)) return;
+        // Ein Kurs gilt als ausgeblendet, sobald irgendeine seiner alten Varianten ausgeblendet war
+        const hiddenIds = new Set(timetable.filter(l => hidden[courseKey(l)] === true).map(courseId));
+        const own = new Set();
+        timetable.forEach(l => {
+            if (isEvent(l) || isSpecialLesson(l)) return;
+            const id = courseId(l);
+            if (!hiddenIds.has(id) && hidden[courseKey(l)] !== true) own.add(id);
+        });
+        userSettings.myCourses = Array.from(own);
+        saveSettings();
     }
 
-    function toggleCourse(key, enabled) {
-        if (!userSettings.hiddenCourses) userSettings.hiddenCourses = {};
-        userSettings.hiddenCourses[key] = !enabled;
+    function allCourseIds() {
+        const ids = new Set();
+        timetable.forEach(l => { if (!isEvent(l) && courseId(l)) ids.add(courseId(l)); });
+        return Array.from(ids);
+    }
+
+    function toggleCourse(id, enabled) {
+        if (!hasCourseSelection()) userSettings.myCourses = allCourseIds();
+        const set = new Set(userSettings.myCourses);
+        enabled ? set.add(id) : set.delete(id);
+        userSettings.myCourses = Array.from(set);
         saveSettings();
         renderAll();
     }
@@ -364,13 +441,15 @@
         renderAll();
     }
 
+    function toggleOtherCancellations(enabled) {
+        userSettings.showOtherCancellations = enabled;
+        saveSettings();
+        renderAll();
+    }
+
     function setAll(enabled) {
         userSettings.hiddenCourses = {};
-        if(!enabled) {
-            timetable.forEach(lesson => {
-                if(!isEvent(lesson)) userSettings.hiddenCourses[courseKey(lesson)] = true;
-            });
-        }
+        userSettings.myCourses = enabled ? allCourseIds() : [];
         document.getElementById('toggle-events-master').checked = enabled;
         userSettings.eventsDisabled = !enabled;
         saveSettings();
@@ -384,7 +463,8 @@
         sorted.forEach(lesson => {
             const match = combined.find(prev => {
                 const prevEnd = timeToMins(prev.endTime), currStart = timeToMins(lesson.startTime);
-                return prev.su?.[0]?.name === lesson.su?.[0]?.name && (currStart - prevEnd) <= 25 && (timeToMins(lesson.endTime) - timeToMins(prev.startTime)) <= 105;
+                const sameStatus = isEntfall(prev) === isEntfall(lesson) && isEigenarbeit(prev) === isEigenarbeit(lesson);
+                return sameStatus && prev.su?.[0]?.name === lesson.su?.[0]?.name && (currStart - prevEnd) <= 25 && (timeToMins(lesson.endTime) - timeToMins(prev.startTime)) <= 105;
             });
             if (match) {
                 match.endTime = Math.max(Number(match.endTime), Number(lesson.endTime));
@@ -396,7 +476,8 @@
 
     function lessonCard(lesson, isShort = false) {
         const card = document.createElement('article');
-        let statusClass = isEvent(lesson) ? 'veranstaltung' : isEigenarbeit(lesson) ? 'eigenarbeit' : isEntfall(lesson) ? 'entfall' : '';
+        const foreign = isForeignCancellation(lesson);
+        let statusClass = isEvent(lesson) ? 'veranstaltung' : foreign ? 'fremd' : isEigenarbeit(lesson) ? 'eigenarbeit' : isEntfall(lesson) ? 'entfall' : '';
 
         card.className = `lesson ${statusClass}`;
         card.dataset.color = subjectColor(lesson);
@@ -404,13 +485,13 @@
         const subj = isEvent(lesson) ? (lesson.substText || subjectOf(lesson)) : subjectOf(lesson, isShort);
         const displayTeacher = isEigenarbeit(lesson) ? '---' : teacherOf(lesson);
 
-        card.innerHTML = `<div class="subject">${subj}</div><div class="course-line"><span class="course-label">Lehr:</span> ${displayTeacher}</div><div class="course-line"><span class="course-label">Raum:</span> ${roomOf(lesson)}</div>${lesson.substText && !isEvent(lesson) ? `<div class="details">${lesson.substText}</div>` : ''}`;
+        card.innerHTML = `<div class="subject">${subj}</div><div class="course-line"><span class="course-label">Lehr:</span> ${displayTeacher}</div><div class="course-line"><span class="course-label">Raum:</span> ${roomOf(lesson)}</div>${lesson.substText && !isEvent(lesson) ? `<div class="details">${lesson.substText}${foreign ? ' · nicht dein Kurs' : ''}</div>` : (foreign ? `<div class="details">${isEntfall(lesson) ? 'Entfall' : 'Eigenarbeit'} · nicht dein Kurs</div>` : '')}`;
         return card;
     }
 
     function courseOverviewCard(lesson) {
-        const key = courseKey(lesson);
-        const enabled = userSettings.hiddenCourses[key] !== true;
+        const key = courseId(lesson);
+        const enabled = isOwnCourse(lesson);
         const card = document.createElement('article');
         card.className = `lesson ${enabled ? '' : 'hidden'}`;
         card.dataset.color = subjectColor(lesson);
@@ -431,19 +512,22 @@
 
         const allDayLessons = timetable.filter(l => String(l.date || l.startDate) === currentSelectedDate);
 
-        const activeDayLessons = allDayLessons.filter(l => isEnabled(l)).map(lesson => {
-            const eigenarbeitOverride = allDayLessons.find(alt => {
-                if (alt === lesson) return false;
-                const sameTime = Number(alt.startTime) === Number(lesson.startTime);
-                const courseMatch = matchesCoursePrefix(alt, lesson);
-                return sameTime && courseMatch && isEigenarbeit(alt);
-            });
+        // Pro Kurs und Startzeit nur EINEN Eintrag zeigen (Untis liefert bei Eigenarbeit/Entfall
+        // teils zusätzlich die reguläre Stunde). Sonderstunde hat Vorrang.
+        const slotMap = new Map();
+        allDayLessons.filter(l => isEnabled(l)).forEach(lesson => {
+            const id = courseId(lesson) || `__${lesson.id}`;
+            const slotKey = `${id}|${Number(lesson.startTime)}`;
+            const prev = slotMap.get(slotKey);
+            if (!prev || (isSpecialLesson(lesson) && !isSpecialLesson(prev))) slotMap.set(slotKey, lesson);
+        });
 
-            if (eigenarbeitOverride || isEigenarbeit(lesson)) {
+        const activeDayLessons = Array.from(slotMap.values()).map(lesson => {
+            if (isEigenarbeit(lesson) && !isEntfall(lesson)) {
                 return {
                     ...lesson,
-                    teachers: [{ id: 0, name: '---', longname: '---' }],
-                    substText: eigenarbeitOverride?.substText || lesson.substText || 'Eigenarbeit',
+                    te: [{ id: 0, name: '---', longname: '---' }],
+                    substText: lesson.substText || 'Eigenarbeit',
                     activityType: 'Eigenarbeit'
                 };
             }
@@ -478,7 +562,16 @@
 
             if (blockStartMins < coveredUntil) return;
 
-            const bL = combinedLessons.filter(l => timeToMins(l.startTime) < blockEndMins && timeToMins(l.endTime) > blockStartMins);
+            // Alle Stunden sammeln, die in diese Zeile fallen – auch solche, die erst in der
+            // zweiten Hälfte einer Doppelstunde beginnen (wurden vorher verschluckt).
+            let rowEnd = blockEndMins;
+            let bL = [];
+            for (let changed = true; changed;) {
+                bL = combinedLessons.filter(l => timeToMins(l.startTime) < rowEnd && timeToMins(l.endTime) > blockStartMins);
+                const newEnd = Math.max(rowEnd, ...bL.map(l => timeToMins(l.endTime)));
+                changed = newEnd > rowEnd;
+                rowEnd = newEnd;
+            }
 
             if (!bL.length) {
                 timeline.innerHTML += `
@@ -520,7 +613,12 @@
         const query = document.getElementById('search').value.trim().toLowerCase();
 
         const unique = new Map();
-        timetable.forEach(l => { if(!isEvent(l) && !unique.has(courseKey(l))) unique.set(courseKey(l), l); });
+        timetable.forEach(l => {
+            if (isEvent(l) || !courseId(l)) return;
+            const id = courseId(l), prev = unique.get(id);
+            // Reguläre Stunde als Vorschau bevorzugen (echter Lehrer statt "---")
+            if (!prev || (isSpecialLesson(prev) && !isSpecialLesson(l))) unique.set(id, l);
+        });
 
         const matches = Array.from(unique.values()).filter(l => !query || `${subjectOf(l)} ${courseOf(l)} ${teacherOf(l)}`.toLowerCase().includes(query));
         list.innerHTML = '';
@@ -528,7 +626,222 @@
         if (!matches.length) list.innerHTML = '<div style="color:var(--muted); padding:10px;">Keine passenden Kurse gefunden.</div>';
     }
 
-    function renderAll() { renderSchedule(); renderCourses(); }
+    // -------------------------------------------------------------
+    // Stundenplan scannen (Foto -> Texterkennung -> eigene Kurse)
+    // Läuft komplett im Browser (Tesseract.js), das Foto wird nirgends hochgeladen.
+    // -------------------------------------------------------------
+    const OCR_SCRIPT = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
+    let scanResult = null;
+    let scanCancelled = false;
+
+    function startScan() { document.getElementById('scanInput').click(); }
+
+    function loadScriptOnce(src) {
+        return new Promise((resolve, reject) => {
+            if (window.Tesseract) return resolve();
+            const s = document.createElement('script');
+            s.src = src;
+            s.onload = () => resolve();
+            s.onerror = () => reject(new Error('Texterkennung konnte nicht geladen werden (Internet?)'));
+            document.head.appendChild(s);
+        });
+    }
+
+    function setScanState(title, desc, progress) {
+        document.getElementById('scanModal').style.display = 'flex';
+        document.getElementById('scanTitle').textContent = title;
+        document.getElementById('scanDesc').innerHTML = desc;
+        const wrap = document.getElementById('scanProgressWrap');
+        wrap.style.display = progress == null ? 'none' : 'block';
+        if (progress != null) document.getElementById('scanProgress').style.width = `${Math.round(progress * 100)}%`;
+    }
+
+    function closeScanModal() {
+        scanCancelled = true;
+        scanResult = null;
+        document.getElementById('scanModal').style.display = 'none';
+        document.getElementById('scanList').innerHTML = '';
+        document.getElementById('scanApplyBtn').style.display = 'none';
+    }
+
+    // Foto laden, drehen (EXIF), vergrößern, Graustufen + Kontrast für bessere Erkennung
+    async function prepareImage(file) {
+        let img;
+        try {
+            img = await createImageBitmap(file, { imageOrientation: 'from-image' });
+        } catch (e) {
+            img = await new Promise((resolve, reject) => {
+                const i = new Image();
+                i.onload = () => resolve(i);
+                i.onerror = () => reject(new Error('Bild konnte nicht gelesen werden'));
+                i.src = URL.createObjectURL(file);
+            });
+        }
+        const w0 = img.width, h0 = img.height;
+        const scale = Math.min(2600 / Math.max(w0, h0), Math.max(1, 1800 / Math.min(w0, h0)));
+        const w = Math.round(w0 * scale), h = Math.round(h0 * scale);
+        const canvas = document.createElement('canvas');
+        canvas.width = w; canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, w, h);
+        const data = ctx.getImageData(0, 0, w, h);
+        const px = data.data;
+        let min = 255, max = 0;
+        const gray = new Uint8ClampedArray(w * h);
+        for (let i = 0, j = 0; i < px.length; i += 4, j++) {
+            const g = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
+            gray[j] = g;
+            if (g < min) min = g;
+            if (g > max) max = g;
+        }
+        const range = Math.max(1, max - min);
+        for (let i = 0, j = 0; i < px.length; i += 4, j++) {
+            const v = ((gray[j] - min) / range) * 255;
+            px[i] = px[i + 1] = px[i + 2] = v;
+        }
+        ctx.putImageData(data, 0, 0);
+        return canvas;
+    }
+
+    // Erkennt Kürzel wie "M-GK4", "E5-GK3", "IF-GK1", "SP-LK2", "EK-BGK1", "VX-M-VTF"
+    function parseCourseCodes(text) {
+        const digitFix = { O: '0', D: '0', Q: '0', I: '1', L: '1', '|': '1', '!': '1', Z: '2', S: '5', B: '8', G: '6' };
+        const t = String(text || '').toUpperCase().replace(/[–—_]/g, '-');
+        const codes = new Map();
+        const re = /(?:^|[^A-Z0-9])([A-Z][A-Z0-9]{0,3})\s?-\s?(B?)([GL])K\s?-?\s?([0-9OQDILZSBG|!])(?![A-Z0-9])/g;
+        let m;
+        while ((m = re.exec(t))) {
+            const subj = m[1];
+            const num = /\d/.test(m[4]) ? m[4] : digitFix[m[4]];
+            if (!num) continue;
+            const code = { subj, bili: !!m[2], type: m[3] === 'L' ? 'l' : 'g', num, numFixed: !/\d/.test(m[4]), label: `${subj}-${m[2]}${m[3]}K${num}` };
+            const key = code.label;
+            codes.set(key, { ...code, count: (codes.get(key)?.count || 0) + 1 });
+        }
+        const vx = /VX\s?-\s?([A-Z]{1,3})\s?-\s?V[A-Z0-9]{1,3}/g;
+        while ((m = vx.exec(t))) {
+            const key = `VX-${m[1]}`;
+            codes.set(key, { subj: m[1], vertiefung: true, label: m[0].replace(/\s/g, ''), count: (codes.get(key)?.count || 0) + 1 });
+        }
+        return Array.from(codes.values());
+    }
+
+    // Ordnet ein erkanntes Kürzel einer Kurs-ID aus dem Untis-Plan zu
+    function matchCourseCode(code, knownIds) {
+        const s = code.subj.toLowerCase();
+        if (code.vertiefung) {
+            const hit = knownIds.find(id => /^(vx|vt)/.test(id) && id.includes(s)) || knownIds.find(id => id.includes('vt') && id.includes(s));
+            return { id: hit || null, guess: false };
+        }
+        const suffix = `${code.bili ? 'b' : ''}${code.type}${code.num}`;
+        // Typische Lesefehler am Fachende (E5 -> "ES") korrigieren
+        const fixedTail = s[0] + s.slice(1).replace(/s/g, '5').replace(/o/g, '0').replace(/[il]/g, '1');
+        const variants = [...new Set([s, fixedTail, s.replace(/\d+$/, ''), fixedTail.replace(/\d+$/, '')])].filter(Boolean);
+        for (const v of variants) {
+            if (knownIds.includes(v + suffix)) return { id: v + suffix, guess: false };
+        }
+        // Nicht im aktuellen Untis-Zeitraum: trotzdem merken, falls das Kürzel plausibel ist
+        const plain = /^[a-z]{1,3}$/.test(s) ? s : fixedTail.replace(/\d+$/, '');
+        if (!code.numFixed && /^[a-z]{1,3}$/.test(plain)) return { id: plain + suffix, guess: true };
+        return { id: null, guess: false };
+    }
+
+    async function runScan(file) {
+        scanCancelled = false;
+        scanResult = null;
+        document.getElementById('scanList').innerHTML = '';
+        document.getElementById('scanApplyBtn').style.display = 'none';
+        let worker = null;
+        try {
+            setScanState('Stundenplan scannen', 'Bild wird vorbereitet…', 0.02);
+            const canvas = await prepareImage(file);
+            if (scanCancelled) return;
+
+            setScanState('Stundenplan scannen', 'Texterkennung wird geladen…', 0.05);
+            await loadScriptOnce(OCR_SCRIPT);
+            if (scanCancelled) return;
+
+            let pass = 0;
+            const passes = ['11', '6']; // zwei Durchläufe (verstreuter Text + Block) erhöhen die Trefferquote
+            worker = await Tesseract.createWorker('eng', 1, {
+                logger: m => {
+                    if (m.status === 'recognizing text') {
+                        setScanState('Stundenplan scannen', `Text wird erkannt… (Durchlauf ${pass + 1}/${passes.length})`, 0.1 + 0.9 * ((pass + m.progress) / passes.length));
+                    }
+                }
+            });
+
+            let text = '';
+            for (pass = 0; pass < passes.length; pass++) {
+                if (scanCancelled) return;
+                await worker.setParameters({ tessedit_pageseg_mode: passes[pass] });
+                const { data } = await worker.recognize(canvas);
+                text += '\n' + data.text;
+            }
+            if (scanCancelled) return;
+            showScanResult(parseCourseCodes(text));
+        } catch (err) {
+            console.error(err);
+            if (!scanCancelled) setScanState('Scan fehlgeschlagen', err.message || String(err), null);
+        } finally {
+            if (worker) { try { await worker.terminate(); } catch (e) {} }
+        }
+    }
+
+    function showScanResult(codes) {
+        const knownIds = allCourseIds();
+        const byId = new Map();
+        const unmatched = [];
+        codes.forEach(code => {
+            const { id, guess } = matchCourseCode(code, knownIds);
+            if (!id) { if (!code.numFixed) unmatched.push(code); return; }
+            if (!byId.has(id)) byId.set(id, { id, guess, labels: new Set() });
+            byId.get(id).labels.add(code.label);
+        });
+
+        const list = document.getElementById('scanList');
+        list.innerHTML = '';
+        const sample = id => timetable.find(l => courseId(l) === id && !isSpecialLesson(l)) || timetable.find(l => courseId(l) === id);
+        Array.from(byId.values()).sort((a, b) => a.id.localeCompare(b.id)).forEach(entry => {
+            const l = sample(entry.id);
+            const name = l ? subjectOf(l) : entry.id.toUpperCase();
+            const info = entry.guess ? 'diese Woche nicht im Untis-Plan' : (l ? teacherOf(l) : '');
+            const row = document.createElement('label');
+            row.className = `scan-item${entry.guess ? ' warn' : ''}`;
+            row.innerHTML = `<input type="checkbox" data-id="${entry.id}" checked><span><b>${[...entry.labels][0]}</b> → ${name}</span><span class="muted">${info}</span>`;
+            list.appendChild(row);
+        });
+        unmatched.forEach(code => {
+            const row = document.createElement('div');
+            row.className = 'scan-item warn';
+            row.innerHTML = `<span>⚠️ <b>${code.label}</b></span><span class="muted">nicht im Untis-Plan gefunden</span>`;
+            list.appendChild(row);
+        });
+
+        if (!byId.size) {
+            setScanState('Keine Kurse erkannt', 'Auf dem Foto wurden keine Kurskürzel (z. B. „M-GK4“) gefunden. Fotografiere den Plan gerade, scharf und gut beleuchtet und versuche es nochmal.', null);
+            return;
+        }
+        scanResult = byId;
+        setScanState(`${byId.size} Kurse erkannt`, 'Prüfe die Liste und entferne falsche Treffer. Fehlt ein Kurs, kannst du ihn danach unter „Alle Stunden“ einschalten.', null);
+        document.getElementById('scanApplyBtn').style.display = 'block';
+    }
+
+    function applyScanResult() {
+        const ids = Array.from(document.querySelectorAll('#scanList input[type=checkbox]:checked')).map(i => i.dataset.id);
+        if (!ids.length) return;
+        userSettings.myCourses = ids;
+        userSettings.hiddenCourses = {};
+        saveSettings();
+        closeScanModal();
+        renderAll();
+    }
+
+    function renderAll() {
+        document.getElementById('scanBanner').style.display = (!hasCourseSelection() && timetable.length) ? 'flex' : 'none';
+        renderSchedule();
+        renderCourses();
+    }
 
     document.querySelectorAll('.tab').forEach(t => t.addEventListener('click', () => {
         document.querySelectorAll('.tab, .view').forEach(e => e.classList.remove('active'));

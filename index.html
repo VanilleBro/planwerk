@@ -87,6 +87,18 @@
         .scan-item.warn { border-color: #6b5320; }
         .modal-actions { display: flex; gap: 8px; }
 
+        /* Handy-Benachrichtigungen */
+        .notify-box { padding: 12px; background: #0d1b2e; border: 1px solid var(--line); border-radius: 10px; font-size: 13px; line-height: 1.45; }
+        .notify-box p { margin: 0 0 10px; color: var(--muted); }
+        .notify-box ol { margin: 0 0 12px; padding-left: 20px; }
+        .notify-box li { margin-bottom: 10px; }
+        .notify-box .action-btns { margin: 6px 0 0; }
+        .notify-box a.action-btn { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
+        .notify-topic { display: inline-block; font-family: ui-monospace, monospace; font-size: 12px; background: #17263a; padding: 2px 6px; border-radius: 4px; word-break: break-all; user-select: all; }
+        .notify-status { font-size: 12px; margin-top: 8px; color: var(--muted); }
+        .notify-status.ok { color: var(--green); }
+        .notify-status.err { color: #ef5b61; }
+
         .subject { margin: 0 0 2px; font-family: 'Space Grotesk', sans-serif; font-size: 13px; font-weight: 700; line-height: 1.1; }
         .course-line { color: var(--muted); font-size: 11px; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
         .course-label { color: #66809f; font-weight: 600; }
@@ -198,6 +210,9 @@
         </div>
         <div class="status-msg" style="margin-bottom: 18px;">Entfall/Eigenarbeit von Kursen, die du nicht hast, blau im Plan anzeigen.</div>
 
+        <div class="section-title">🔔 Handy-Benachrichtigungen</div>
+        <div class="notify-box" id="notifyBox"></div>
+
         <div class="section-title">Reguläre Kurse</div>
         <div class="all-list" id="allLessons"></div>
     </section>
@@ -259,6 +274,7 @@
             if (file) runScan(file);
         });
         setupDynamicTabs();
+        renderNotify();
         loadTimetable();
 
         if (!refreshInterval) {
@@ -281,6 +297,7 @@
             timetable = Array.isArray(freshData) ? freshData : (freshData.timetable || []);
             migrateLegacySettings();
             renderAll();
+            scheduleNotifySync();
         } catch (error) {
             console.error(error);
             if (!isBackground) {
@@ -291,6 +308,116 @@
 
     async function saveSettings() {
         localStorage.setItem('planwerk_settings', JSON.stringify(userSettings));
+        scheduleNotifySync();
+    }
+
+    // -------------------------------------------------------------
+    // Handy-Benachrichtigungen über ntfy (https://ntfy.sh)
+    // Die Website meldet { topic, courses } im Anmelde-Topic an. Eine GitHub Action
+    // (notify/check.mjs) prüft alle 10 Minuten den Plan und schickt Entfall/Eigenarbeit
+    // der eigenen Kurse an das persönliche Topic, das man in der ntfy-App abonniert.
+    // -------------------------------------------------------------
+    const NTFY = 'https://ntfy.sh';
+    const NTFY_REGISTER_TOPIC = 'planwerk-anmeldung-w82kvz9p7uyi5dsh';
+    const NTFY_REFRESH_MS = 6 * 60 * 60 * 1000; // ntfy.sh hält Nachrichten nur 12 h – regelmäßig neu anmelden
+    let notifySyncTimer = null;
+    let notifyMsg = { text: '', cls: '' };
+
+    function notifyOn() { return !!(userSettings.notify && userSettings.notify.topic); }
+    function sortedCourses() { return (userSettings.myCourses || []).slice().sort().join(','); }
+
+    function randomTopic() {
+        const chars = 'abcdefghijkmnpqrstuvwxyz23456789';
+        return 'planwerk-' + Array.from(crypto.getRandomValues(new Uint8Array(20)), b => chars[b % chars.length]).join('');
+    }
+
+    async function registerNotify(enabled) {
+        const n = userSettings.notify;
+        if (!n) return;
+        const body = JSON.stringify({ v: 1, topic: n.topic, enabled, courses: enabled ? (userSettings.myCourses || []) : [] });
+        const res = await fetch(`${NTFY}/${NTFY_REGISTER_TOPIC}`, { method: 'POST', body });
+        if (!res.ok) throw new Error(`ntfy antwortet mit ${res.status}`);
+        n.lastReg = Date.now();
+        n.regCourses = enabled ? sortedCourses() : '';
+        localStorage.setItem('planwerk_settings', JSON.stringify(userSettings));
+    }
+
+    // Nach Kursänderungen (und alle paar Stunden) die Anmeldung aktualisieren
+    function scheduleNotifySync() {
+        if (!notifyOn() || !hasCourseSelection() || !userSettings.myCourses.length) return;
+        const n = userSettings.notify;
+        if (n.regCourses === sortedCourses() && Date.now() - (n.lastReg || 0) < NTFY_REFRESH_MS) return;
+        clearTimeout(notifySyncTimer);
+        notifySyncTimer = setTimeout(() => registerNotify(true).catch(err => console.warn('ntfy-Anmeldung fehlgeschlagen:', err)), 1500);
+    }
+
+    async function enableNotify() {
+        if (!hasCourseSelection() || !userSettings.myCourses.length) {
+            notifyMsg = { text: 'Lege zuerst deine Kurse fest (Stundenplan scannen oder unten einschalten), damit du nur für deine Kurse Nachrichten bekommst.', cls: 'err' };
+            renderNotify();
+            return;
+        }
+        userSettings.notify = { topic: randomTopic() };
+        try {
+            await registerNotify(true);
+            notifyMsg = { text: 'Angemeldet! Abonniere jetzt dein Topic in ntfy. Die Bestätigung kommt innerhalb von etwa 10 Minuten.', cls: 'ok' };
+        } catch (err) {
+            notifyMsg = { text: `Anmeldung fehlgeschlagen (${err.message}). Wird beim nächsten Öffnen erneut versucht.`, cls: 'err' };
+        }
+        localStorage.setItem('planwerk_settings', JSON.stringify(userSettings));
+        renderNotify();
+    }
+
+    async function disableNotify() {
+        try { await registerNotify(false); } catch (err) { console.warn(err); }
+        userSettings.notify = null;
+        notifyMsg = { text: 'Benachrichtigungen ausgeschaltet. Du kannst das Topic in ntfy jetzt löschen.', cls: '' };
+        localStorage.setItem('planwerk_settings', JSON.stringify(userSettings));
+        renderNotify();
+    }
+
+    async function testNotify() {
+        try {
+            const res = await fetch(NTFY, {
+                method: 'POST',
+                body: JSON.stringify({ topic: userSettings.notify.topic, title: 'Planwerk-Test', message: 'Wenn du das liest, kommen Benachrichtigungen bei dir an. 🎉', tags: ['bell'], click: location.origin }),
+            });
+            if (!res.ok) throw new Error(`ntfy antwortet mit ${res.status}`);
+            notifyMsg = { text: 'Test-Nachricht gesendet – sie sollte gleich auf deinem Handy auftauchen.', cls: 'ok' };
+        } catch (err) {
+            notifyMsg = { text: `Senden fehlgeschlagen: ${err.message}`, cls: 'err' };
+        }
+        renderNotify();
+    }
+
+    function copyNotifyTopic() {
+        navigator.clipboard?.writeText(userSettings.notify.topic).then(() => {
+            notifyMsg = { text: 'Topic-Name kopiert.', cls: 'ok' };
+            renderNotify();
+        });
+    }
+
+    function renderNotify() {
+        const box = document.getElementById('notifyBox');
+        const status = notifyMsg.text ? `<div class="notify-status ${notifyMsg.cls}">${notifyMsg.text}</div>` : '';
+        if (!notifyOn()) {
+            box.innerHTML = `<p>Bekomme eine Nachricht aufs Handy, sobald in einem <b>deiner</b> Kurse eine Stunde entfällt oder Eigenarbeit ist – auch wenn Planwerk geschlossen ist. Dafür brauchst du die kostenlose App <b>ntfy</b>.</p>
+                <div class="action-btns"><button class="action-btn primary" onclick="enableNotify()">🔔 Benachrichtigungen einschalten</button></div>${status}`;
+            return;
+        }
+        const topic = userSettings.notify.topic;
+        const count = (userSettings.myCourses || []).length;
+        box.innerHTML = `<ol>
+                <li>Installiere die App <b>ntfy</b>.
+                    <div class="action-btns"><a class="action-btn" href="https://play.google.com/store/apps/details?id=io.heckel.ntfy" target="_blank" rel="noopener">ntfy im Play Store</a></div></li>
+                <li>Abonniere dein persönliches Topic:
+                    <div class="action-btns"><a class="action-btn primary" href="ntfy://ntfy.sh/${topic}">In ntfy abonnieren</a><button class="action-btn" onclick="copyNotifyTopic()">Namen kopieren</button></div>
+                    <div style="margin-top:6px;color:var(--muted);font-size:12px;">Falls der Knopf nicht geht: in ntfy auf <b>+</b> tippen und <span class="notify-topic">${topic}</span> eintragen.</div></li>
+                <li>Prüfen, ob es ankommt:
+                    <div class="action-btns"><button class="action-btn" onclick="testNotify()">Test-Nachricht senden</button></div></li>
+            </ol>
+            <p>Aktiv für deine ${count} Kurse. Der Plan wird etwa alle 10 Minuten (ca. 5–22 Uhr) geprüft. Änderst du deine Kurse, wird das automatisch übernommen.</p>
+            <div class="action-btns"><button class="action-btn" onclick="disableNotify()">Ausschalten</button></div>${status}`;
     }
 
     function setupDynamicTabs() {
@@ -841,6 +968,7 @@
         document.getElementById('scanBanner').style.display = (!hasCourseSelection() && timetable.length) ? 'flex' : 'none';
         renderSchedule();
         renderCourses();
+        renderNotify();
     }
 
     document.querySelectorAll('.tab').forEach(t => t.addEventListener('click', () => {

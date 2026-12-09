@@ -1,0 +1,60 @@
+name: Plan-Benachrichtigungen
+
+# Prüft regelmäßig den Vertretungsplan und schickt bei Entfall/Eigenarbeit
+# in den eigenen Kursen eine ntfy-Nachricht aufs Handy (siehe notify/check.mjs).
+on:
+  schedule:
+    # alle 10 Minuten zwischen ca. 5 und 22 Uhr deutscher Zeit (Cron läuft in UTC)
+    - cron: '*/10 4-20 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: plan-notify
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      TZ: Europe/Berlin
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: notify
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      # Zustand (Anmeldungen + schon gemeldete Stunden) liegt auf dem Branch notify-state,
+      # damit main nicht bei jeder Prüfung einen Commit (und einen APK-Build) bekommt.
+      - name: Zustand laden
+        run: |
+          mkdir -p "$RUNNER_TEMP/state"
+          if git fetch --depth=1 origin notify-state 2>/dev/null; then
+            git show FETCH_HEAD:state.json > "$RUNNER_TEMP/state/state.json"
+          else
+            echo '{}' > "$RUNNER_TEMP/state/state.json"
+          fi
+          cp "$RUNNER_TEMP/state/state.json" "$RUNNER_TEMP/state.before"
+
+      - name: Plan prüfen und benachrichtigen
+        run: node notify/check.mjs "$RUNNER_TEMP/state/state.json"
+
+      - name: Zustand speichern
+        run: |
+          if cmp -s "$RUNNER_TEMP/state/state.json" "$RUNNER_TEMP/state.before"; then
+            echo "Keine Änderung."
+            exit 0
+          fi
+          cd "$RUNNER_TEMP/state"
+          git init -q -b notify-state
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add state.json
+          git commit -q -m "Benachrichtigungs-Zustand aktualisieren"
+          git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" notify-state

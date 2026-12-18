@@ -1,0 +1,31 @@
+{
+ "users": {
+  "planwerk-sm7mpawc2nhmhr7t5qif": {
+   "courses": [
+    "chg2",
+    "dg2",
+    "eg3",
+    "ifg1",
+    "mg4",
+    "mug2",
+    "pag1",
+    "phg2",
+    "plg1",
+    "spg5",
+    "swg2"
+   ],
+   "since": 1796913135
+  }
+ },
+ "notified": {
+  "planwerk-sm7mpawc2nhmhr7t5qif": {
+   "20261221|850|dg2": "Eigenarbeit",
+   "20261222|1145|plg1": "Entfall",
+   "20261222|1230|plg1": "Entfall",
+   "20261222|1330|mg4": "Entfall",
+   "20261222|1415|ifg1": "Entfall",
+   "20261222|800|mug2": "Entfall"
+  }
+ },
+ "regSince": "2LOlCKptLK7o"
+}
